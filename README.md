@@ -45,12 +45,30 @@ A seed is up to 12 letters and numbers. The same seed with the same world settin
 
 Time of day, weather, season and road surface change how a world looks, but not its shape.
 
+## Weather
+
+Press `Q` or `E` while driving, or choose one in Settings.
+
+| Weather | What you get |
+|---|---|
+| Clear | Blue sky, sun and drifting cloud shadows |
+| Overcast | Grey sky, soft light, more haze |
+| Snow | Falling snow, white ground, frosted trees |
+| Sunset | The sun touching the hills ahead, with orange across the whole sky |
+| Dawn | A quiet blue-grey sky around 5 to 6 in the morning, a faint warm horizon and mist in the valleys |
+
+Sunset and Dawn come with their own time of day. Moving the time slider takes you back to Clear, at the time you picked. All five work with every season, so you can have a winter sunset.
+
+## Birds
+
+Flocks cross the sky as you drive: V formations, loose groups and single birds circling with still wings. On the coast there are gulls. Fewer birds fly in the snow. You can switch them off under Atmosphere in Settings.
+
 ## Settings
 
 | Section | What you can change |
 |---|---|
 | World | Seed, environment, road style, width and surface, vegetation density, roadside objects |
-| Atmosphere | Time of day, passing time, weather, season |
+| Atmosphere | Time of day, passing time, weather, birds, season |
 | Vehicle | Body colour, driving assistance, handling, autodrive speed and position |
 | Graphics | Quality, view distance, resolution, vegetation detail, field of view |
 | Sound | Mute, overall volume, engine and tyres, wind and air |
@@ -88,6 +106,7 @@ All the code is in `index.html`. Each part sits between `SECTION START` and `SEC
 | `TERRAIN STREAMING AND DRAWING` | Ground tiles and detail levels |
 | `PLANT AND PROP MESHES` | Shapes of trees, grass, fences and signs |
 | `VEGETATION AND ROADSIDE DRAWING` | Loading and drawing those shapes |
+| `BIRDS` | Flocks and their wingbeat |
 | `VEHICLE PHYSICS` | Driving, assistance, autodrive, collisions |
 | `VEHICLE MODEL AND DRAWING` | The car |
 | `CAMERA` | Chase, hood, start screen and photo cameras |
@@ -102,6 +121,7 @@ All the code is in `index.html`. Each part sits between `SECTION START` and `SEC
 - **How the car drives:** edit `VEHICLE_TUNING`.
 - **A new body colour:** add a line to `BODY_COLOURS`. It appears in the settings by itself.
 - **A new road style:** add an entry to `ROAD_STYLES`. Bends that would be too tight are softened automatically.
+- **A new weather:** add an entry to `WEATHER`. To give it its own sky, copy `SUNSET_SKY` and change the colours.
 - **A new environment:** add an entry to `ENVIRONMENTS`, plus matching ones in `GROUND_ACCENTS` and `WATER_COLOURS`.
 
 If a change makes old seeds produce a different world, raise `WORLD_GENERATOR_VERSION`.
@@ -121,12 +141,13 @@ It checks that the world is repeatable, that road bends and slopes stay within t
 - There is one car.
 - There are no bridges, rain, traffic, gamepad support or touch driving controls.
 - Snow changes the look, not the grip.
+- Birds make no sound.
 - Trees cast soft shadows on the ground, but not on the car.
 - Close trees can show a faint dot pattern for a moment when their detail level changes.
 
 ## Test status
 
-Tested in headless Chromium with software rendering: world checks over 15 km on seven worlds, autodrive runs of 16 to 20 km in each environment, and a scripted run through the menus, settings and error cases.
+Tested in headless Chromium with software rendering: world checks over 15 km on seven worlds, autodrive runs of 16 to 20 km in each environment, a 16 km drive in Sunset, and a scripted run through the menus, settings, weathers and error cases.
 
 Not tested yet: frame rate on a real graphics card (60 FPS at Medium is a goal, not a measurement), Firefox, Safari, Edge and mobile browsers.
 
