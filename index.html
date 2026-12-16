@@ -13,9 +13,13 @@ IMPLEMENTED
               three road styles, three widths, asphalt and gravel.
   Scenery     Six tree species, bushes, boulders, grass, flowers, fences, stone
               walls, guard rails, marker posts, bend signs.
-  Atmosphere  Continuous time of day from dawn to dusk, clear / overcast / snow,
-              four seasons, clouds, fog, stars, headlights. All of them change
+  Atmosphere  Continuous time of day from dawn to dusk, four seasons, and five
+              weathers: clear, overcast, snow, Sunset and Dawn. Sunset and Dawn
+              bring their own sun and sky, so they replace the time of day.
+              Clouds, fog, stars and headlights follow. All of them change
               light, sky, fog, ground, plants and car together.
+  Birds       Flapping flocks: V formations, loose groups, soaring birds, gulls
+              on the coast. Can be switched off.
   Driving     60 Hz arcade physics, four-wheel ground contact, handbrake, reverse,
               off-road and water resistance, collisions with trees, boulders,
               rails, fences and walls, steering assist, full autodrive.
@@ -38,6 +42,9 @@ NOT INCLUDED
 KNOWN LIMITATIONS
   - Crossing from one tree detail level to the next can show a fine dot pattern
     for a moment on close trees.
+  - In Sunset the sun follows the skyline ahead, so it drifts slowly instead of
+    staying at one height.
+  - Birds are decoration. They make no sound and nothing collides with them.
   - Lakes in one world all share the same water level.
   - Steering assist cannot hold a tight bend at full speed. That is intended.
   - The engine note is low; small laptop speakers play only part of it.
@@ -49,13 +56,16 @@ rendering on two CPU cores)
     7.5 %, tightest bend 117 m, no near-intersections, no steps in the ground.
   - Autodrive runs of 20 km (hills), 16 km (alpine, winding) and 16 km (coast) at
     up to 120 km/h: every tile ready in time, stable buffer counts, JavaScript
-    memory steady below 4 MB, at most 0.4 m off the centreline.
+    memory steady at about 4 MB, at most 0.4 m off the centreline.
   - 156 rendered views scanned pixel by pixel for holes in the terrain: none.
   - Rendering checked by eye at 0 to 16 km and 1000 km from the start.
   - Scripted play-through with real key and mouse events: menus, pause, settings,
     resizing, restart, photo, lost graphics context, hidden tab, blocked or
     corrupted storage, missing WebGL 2, missing Web Audio. No console errors, no
     network requests.
+  - Sunset over a 16 km autodrive at up to 120 km/h: sun inside the picture in
+    every frame, usually within 0.6 degrees of its place on the skyline.
+    Switching between weathers, time slider and birds checked by script.
   - Sound levels measured at the output for speed, throttle, surface, sliding,
     volumes and mute. Not judged by ear.
 
@@ -1527,6 +1537,12 @@ layout(std140) uniform Frame {
   vec4 uHeadlight;       // xyz: lamp position, w: brightness
   vec4 uHeadlightDir;    // xyz, w: snow line height
   vec4 uWind;            // xy: cloud drift, z: sway amount, w: overcast 0..1
+  vec4 uSunPlace;        // xyz: where the sun is seen, w: its radius in radians
+  vec4 uSkyBand;         // rgb: colour half-way up the sky, w: strength
+  vec4 uAwaySky;         // rgb: sky on the side away from the sun, w: strength
+  vec4 uCloudLit;        // rgb: sunlit clouds, w: strength of both cloud tints
+  vec4 uCloudDark;       // rgb: shaded clouds, w: how far clouds reach down
+  vec4 uTone;            // x: colour strength of the finished picture
 };
 uniform sampler2D uNoise;   // r: fine grain, g: soft clouds, b: pebbles, a: ridges
 const float WRAP = 4096.0;
@@ -1539,7 +1555,15 @@ vec3 skyGradient(vec3 direction) {
   float up = max(direction.y, 0.0);
   float nearHorizon = exp(-up * uAtmosphere.x);
   vec3 colour = mix(uZenith.rgb, uHorizon.rgb, nearHorizon);
-  float towardsSun = max(dot(direction, uSunDirection.xyz), 0.0);
+
+  // Sunset and dawn have a third colour between horizon and zenith, and a
+  // quieter sky behind you. Both strengths are zero for every other sky.
+  float band = (up - 0.20) / 0.24;
+  colour = mix(colour, uSkyBand.rgb, uSkyBand.w * exp(-band * band));
+  float sunSide = dot(direction.xz, normalize(uSunPlace.xz)) * 0.5 + 0.5;
+  colour = mix(uAwaySky.rgb, colour, 1.0 - uAwaySky.w * (1.0 - smoothstep(0.05, 0.75, sunSide)));
+
+  float towardsSun = max(dot(direction, uSunPlace.xyz), 0.0);
   float wide = towardsSun * towardsSun * towardsSun;
   colour += uSunGlow.rgb * (0.30 * wide * nearHorizon + 0.42 * pow(towardsSun, 14.0));
   return colour;
@@ -1594,7 +1618,7 @@ float ditherPattern(vec2 pixel) {
 vec4 finish(vec3 colour) {
   vec3 c = colour * uSkyLight.w;
   c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
-  c = mix(vec3(dot(c, vec3(0.25, 0.62, 0.13))), c, 0.90);      // slightly muted
+  c = mix(vec3(dot(c, vec3(0.25, 0.62, 0.13))), c, uTone.x);
   c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
   c += (ditherPattern(gl_FragCoord.xy) - 0.5) / 200.0;
   return vec4(c, 1.0);
@@ -1850,22 +1874,33 @@ float starField(vec3 direction) {
 void main() {
   vec3 direction = normalize(vRay);
   vec3 colour = skyGradient(direction);
-  float towardsSun = max(dot(direction, uSunDirection.xyz), 0.0);
+  float towardsSun = max(dot(direction, uSunPlace.xyz), 0.0);
 
   colour += vec3(0.8, 0.88, 1.0) * starField(direction) * uAtmosphere.y * smoothstep(0.03, 0.3, direction.y);
 
-  float disc = smoothstep(0.99985, 0.99996, towardsSun) * 14.0 + pow(towardsSun, 420.0) * 0.5 + pow(towardsSun, 2600.0) * 1.6;
-  colour += uSunColour.rgb * disc * uSunDirection.w * smoothstep(-0.02, 0.01, direction.y);
+  // Near the horizon the thick air turns the lower edge of the sun redder.
+  float radius = uSunPlace.w;
+  float fromCentre = length(direction - uSunPlace.xyz);
+  float disc = smoothstep(radius + 0.0048, radius - 0.0036, fromCentre);
+  float height = clamp((direction.y - uSunPlace.y) / radius * 0.5 + 0.5, 0.0, 1.0);
+  float low = smoothstep(0.16, 0.04, uSunPlace.y);
+  vec3 discColour = uSunColour.rgb * mix(vec3(1.0), mix(vec3(1.0, 0.50, 0.30), vec3(1.0, 1.06, 1.15), height), low);
+  float halo = pow(towardsSun, 420.0) * 0.5 + pow(towardsSun, 2600.0) * 1.6;
+  colour += (discColour * disc * 14.0 + uSunColour.rgb * halo) * uSunDirection.w * smoothstep(-0.02, 0.01, direction.y);
 
   if (direction.y > 0.004) {
     vec2 p = direction.xz / (direction.y + 0.10) * 3.2;
     float density = cloudDensity(p);
-    float towards = cloudDensity(p + uSunDirection.xz * 0.35);
+    float towards = cloudDensity(p + uSunPlace.xz * 0.35);
     float shade = clamp(0.35 + 0.65 * (1.0 - towards) , 0.0, 1.0);
     vec3 lit = uSunColour.rgb * (0.46 + 0.8 * pow(towardsSun, 5.0)) + uSkyLight.rgb * 1.35;
     vec3 dark = uSkyLight.rgb * 1.0 + uHorizon.rgb * 0.26;
+    // A low sun lights clouds from below in colours of their own.
+    float sunSide = 0.45 + 0.75 * towardsSun * towardsSun;
+    lit = mix(lit, uCloudLit.rgb * sunSide, uCloudLit.w);
+    dark = mix(dark, uCloudDark.rgb * (0.7 + 0.3 * sunSide), uCloudLit.w);
     vec3 cloud = mix(dark, lit, shade);
-    float fade = smoothstep(0.015, 0.24, direction.y);
+    float fade = smoothstep(0.015, mix(0.24, 0.09, uCloudDark.w), direction.y);
     colour = mix(colour, cloud, density * fade * mix(0.72, 0.93, uWind.w));
   }
   outColour = finish(colour);
@@ -2229,6 +2264,53 @@ void main() {
   outColour = finish(applyFog(colour, vRelative));
 }`;
 
+// --- Birds -----------------------------------------------------------------------
+
+const BIRD_VERTEX = SHADER_HEADER + `
+layout(location = 0) in vec4 aPoint;         // xyz with a half-span of 1, w: 1 = wing
+layout(location = 1) in vec4 iPlace;         // xyz from camera, yaw
+layout(location = 2) in vec4 iMotion;        // size, wingbeat phase, flap strength, bank
+out vec3 vRelative;
+out float vSpan;
+void main() {
+  // Each wing bends at a joint. The outer half follows a moment later, which is
+  // what makes the beat look soft instead of like a hinge.
+  const float JOINT = 0.45;
+  float flap = iMotion.z;
+  float inner = mix(0.12, 0.14 + 0.60 * sin(iMotion.y), flap);
+  float outer = mix(0.02, 0.05 + 0.85 * sin(iMotion.y - 1.0), flap);
+  vec3 p = aPoint.xyz;
+  float span = abs(p.z);
+  if (aPoint.w > 0.5) {
+    float near = min(span, JOINT), far = max(span - JOINT, 0.0);
+    p.y += sin(inner) * near + sin(outer) * far;
+    p.z = sign(p.z) * (cos(inner) * near + cos(outer) * far);
+  }
+  p.y -= 0.09 * sin(iMotion.y) * flap;       // the body rises as the wings push down
+  p *= iMotion.x;
+
+  float cosBank = cos(iMotion.w), sinBank = sin(iMotion.w);
+  p = vec3(p.x, p.y * cosBank - p.z * sinBank, p.z * cosBank + p.y * sinBank);
+  float c = cos(iPlace.w), s = sin(iPlace.w);
+  vRelative = iPlace.xyz + vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+  vSpan = aPoint.w * span;
+  gl_Position = uViewProjection * vec4(vRelative, 1.0);
+}`;
+
+const BIRD_FRAGMENT = SHADER_HEADER + SHADER_LIGHTING + SHADER_OUTPUT + `
+in vec3 vRelative;
+in float vSpan;
+uniform vec3 uFeathers;
+uniform vec3 uWingTips;
+out vec4 outColour;
+void main() {
+  vec3 normal = normalize(cross(dFdx(vRelative), dFdy(vRelative)));
+  if (dot(normal, vRelative) > 0.0) normal = -normal;
+  vec3 albedo = mix(uFeathers, uWingTips, smoothstep(0.66, 0.82, vSpan));
+  vec3 colour = albedo * litBy(normal, 0.3, 1.0, 1.0);
+  outColour = finish(applyFog(colour, vRelative));
+}`;
+
 // --- The car -------------------------------------------------------------------
 
 const CAR_VERTEX = SHADER_HEADER + `
@@ -2589,7 +2671,7 @@ class Renderer {
     this.view = new Float32Array(16);
     this.viewProjection = new Float32Array(16);
     this.frustum = new Float32Array(24);
-    this.frameData = new Float32Array(64);
+    this.frameData = new Float32Array(88);
     this.resolutionScale = 1;
     this.drawCalls = 0;
     this.triangles = 0;
@@ -2610,6 +2692,7 @@ class Renderer {
       shadow: this.createProgram('shadow', SHADOW_VERTEX, SHADOW_FRAGMENT),
       grass: this.createProgram('grass', GRASS_VERTEX, GRASS_FRAGMENT),
       prop: this.createProgram('prop', PROP_VERTEX, PROP_FRAGMENT),
+      bird: this.createProgram('bird', BIRD_VERTEX, BIRD_FRAGMENT),
       car: this.createProgram('car', CAR_VERTEX, CAR_FRAGMENT),
       carShadow: this.createProgram('carShadow', CAR_SHADOW_VERTEX, CAR_SHADOW_FRAGMENT),
       snowfall: this.createProgram('snowfall', SNOWFALL_VERTEX, SNOWFALL_FRAGMENT),
@@ -2792,6 +2875,12 @@ class Renderer {
     put(9, a.headlightPosition[0], a.headlightPosition[1], a.headlightPosition[2], a.headlights);
     put(10, a.headlightDirection[0], a.headlightDirection[1], a.headlightDirection[2], world.environment.snowLine);
     put(11, time * 0.0011, time * 0.0005, a.windSway, a.overcast);
+    put(12, a.visibleSun[0], a.visibleSun[1], a.visibleSun[2], a.sunSize);
+    put(13, a.skyBand[0], a.skyBand[1], a.skyBand[2], a.skyBandShare);
+    put(14, a.awaySky[0], a.awaySky[1], a.awaySky[2], a.awaySkyShare);
+    put(15, a.cloudLit[0], a.cloudLit[1], a.cloudLit[2], a.cloudTint);
+    put(16, a.cloudDark[0], a.cloudDark[1], a.cloudDark[2], a.lowClouds);
+    put(17, a.colourStrength, 0, 0, 0);
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.frameBuffer);
     gl.bufferSubData(gl.UNIFORM_BUFFER, 0, data);
 
@@ -3443,7 +3532,7 @@ const BROADLEAF_SHAPES = {
   [TREE_BEECH]: { trunk: 0.45, girth: 0.026, bottom: 0.16, top: 1.0, lobes: 6, lobeSize: 0.56, cards: 120, cardSize: 0.107 },
   [TREE_POPLAR]: { trunk: 0.30, girth: 0.020, bottom: 0.07, top: 1.0, lobes: 8, lobeSize: 0.92, cards: 130, cardSize: 0.050, core: 0.80, taper: 0.72 },
   [TREE_THORN]: { trunk: 0.30, girth: 0.036, bottom: 0.12, top: 0.98, lobes: 6, lobeSize: 0.50, cards: 84, cardSize: 0.165 },
-  [SHRUB_BUSH]: { trunk: 0.0, girth: 0, bottom: -0.06, top: 0.94, lobes: 5, lobeSize: 0.52, cards: 48, cardSize: 0.21 },
+  [SHRUB_BUSH]: { trunk: 0.0, girth: 0, bottom: -0.06, top: 0.94, lobes: 5, lobeSize: 0.52, cards: 84, cardSize: 0.20, core: 0.74, coreLight: 0.78 },
 };
 
 // detail: 1 = close-up mesh, smaller = fewer but larger cards.
@@ -3471,7 +3560,7 @@ function buildBroadleafTree(species, detail) {
   const lobeHeight = halfHeight * 0.46;
   if (shape.trunk > 0) addLimbs(builder, shape, lobes, lobeRadius, lobeHeight, detail >= 1 ? 6 : 2);
   const core = shape.core || 0.62;
-  builder.core([0, middleY, 0], radius * core, halfHeight * (core + 0.10), 0.50);
+  builder.core([0, middleY, 0], radius * core, halfHeight * (core + 0.10), shape.coreLight || 0.50);
 
   const cards = Math.round(shape.cards * detail);
   const cardSize = shape.cardSize / Math.pow(detail, 0.42);
@@ -4415,6 +4504,239 @@ class RoadsideRenderer {
 }
 
 // SECTION END: VEGETATION AND ROADSIDE DRAWING
+
+// ============================================================================
+// SECTION START: BIRDS
+//
+// A handful of flocks near the camera. Each flock has one leader path; the
+// birds keep their own place around it, with their own wingbeat and pauses.
+//   formation  a V of larger birds, high and steady
+//   loose      a lively group that swings left and right
+//   soaring    two to four birds circling with still wings
+// Birds are decoration: they follow the camera and are not part of the seed's
+// landscape, but they use the seeded random generator all the same.
+// ============================================================================
+
+const BIRD_KINDS = {
+  formation: { fewest: 7, most: 13, size: 1.45, speed: [13, 17], altitude: [30, 54], beat: 9.5 },
+  loose: { fewest: 8, most: 15, size: 0.85, speed: [9, 14], altitude: [15, 30], beat: 17 },
+  soaring: { fewest: 2, most: 4, size: 1.7, speed: [8, 10], altitude: [34, 60], beat: 8 },
+};
+const FLOCK_PLAN = ['formation', 'loose', 'soaring', 'loose', 'formation'];
+const BIRD_REACH = 760;              // flocks farther away are replaced
+const MOST_BIRDS = 15;
+
+const BIRD_COLOURS = {
+  dark: { feathers: [0.052, 0.048, 0.046], tips: [0.030, 0.028, 0.028] },
+  gull: { feathers: [0.62, 0.62, 0.60], tips: [0.06, 0.06, 0.065] },
+};
+
+// One bird with a half-span of 1, nose towards +X: x, y, z, 1 = wing.
+function buildBird() {
+  const data = [];
+  const triangle = (a, b, c, wing) => {
+    for (const p of [a, b, c]) data.push(p[0], p[1], p[2], wing);
+  };
+  // Body: four-sided rings from tail to beak
+  const rings = [[-0.40, 0.025], [-0.12, 0.085], [0.18, 0.095], [0.36, 0.060], [0.43, 0.048], [0.56, 0.004]];
+  const corner = ([x, radius], k) => {
+    const angle = (k / 4) * Math.PI * 2 + Math.PI / 4;
+    return [x, Math.sin(angle) * radius + (x > 0.3 ? 0.02 : 0), Math.cos(angle) * radius];
+  };
+  for (let i = 0; i + 1 < rings.length; i++) {
+    for (let k = 0; k < 4; k++) {
+      const a = corner(rings[i], k), b = corner(rings[i], k + 1), c = corner(rings[i + 1], k + 1), d = corner(rings[i + 1], k);
+      triangle(a, b, c, 0);
+      triangle(a, c, d, 0);
+    }
+  }
+  triangle([-0.34, 0.02, 0], [-0.66, 0.02, 0.15], [-0.66, 0.02, -0.15], 0);       // tail fan
+  // Wings: broad inner half, pointed and swept outer half
+  const front = [[0.20, 0.05], [0.27, 0.45], [0.12, 0.80], [-0.14, 1.0]];
+  const back = [[-0.16, 0.05], [-0.10, 0.45], [-0.10, 0.80], [-0.16, 1.0]];
+  for (const side of [-1, 1]) {
+    for (let i = 0; i + 1 < front.length; i++) {
+      const place = ([x, z]) => [x, 0.05, z * side];
+      triangle(place(front[i]), place(front[i + 1]), place(back[i + 1]), 1);
+      triangle(place(front[i]), place(back[i + 1]), place(back[i]), 1);
+    }
+  }
+  return new Float32Array(data);
+}
+
+class BirdRenderer {
+  constructor(renderer) {
+    this.renderer = renderer;
+    this.flocks = FLOCK_PLAN.map((kind) => this.createFlock(kind));
+    this.createResources();
+  }
+
+  createFlock(kind) {
+    const birds = [];
+    for (let i = 0; i < MOST_BIRDS; i++) birds.push({ along: 0, across: 0, above: 0, beat: 0, pace: 1, mood: 0 });
+    return { kind, birds, count: 0, wait: 0, age: 0, x: 0, y: 0, z: 0, heading: 0, speed: 0, altitude: 0, turn: 0, mood: 0 };
+  }
+
+  createResources() {
+    const attributes = [{ location: 0, size: 4, offset: 0 }];
+    const mesh = { data: buildBird(), floats: 4, attributes };
+    this.batches = {
+      dark: new InstanceBatch(this.renderer, mesh, 1, FLOCK_PLAN.length * MOST_BIRDS),
+      gull: new InstanceBatch(this.renderer, mesh, 1, FLOCK_PLAN.length * MOST_BIRDS),
+    };
+  }
+
+  setWorld(world) {
+    this.world = world;
+    this.random = createRandom(hashText(world.seedText + '/birds'));
+    this.isFirstLook = true;
+  }
+
+  between(low, high) {
+    return lerp(low, high, this.random());
+  }
+
+  // --- Where flocks appear -----------------------------------------------------
+
+  placeFlock(flock, camera, atmosphere, isNear) {
+    const kind = BIRD_KINDS[flock.kind];
+    const distance = isNear ? this.between(90, 300) : this.between(230, 480);
+    let direction = camera.yaw + this.between(-0.75, 0.75);
+    // With the sun low and ahead, the V likes to cross in front of it.
+    const sun = atmosphere.visibleSun;
+    const sunBearing = Math.atan2(sun[2], sun[0]);
+    if (flock.kind === 'formation' && sun[1] < 0.2 && Math.abs(angleDifference(camera.yaw, sunBearing)) < 0.8) {
+      direction = sunBearing + this.between(-0.22, 0.22);
+    }
+    flock.x = camera.x + Math.cos(direction) * distance;
+    flock.z = camera.z + Math.sin(direction) * distance;
+    flock.altitude = this.between(...kind.altitude);
+    flock.y = this.groundBelow(flock) + flock.altitude;
+    flock.speed = this.between(...kind.speed);
+    // Some fly along with you, most cross the view.
+    const side = this.random() < 0.5 ? -1 : 1;
+    const alongside = flock.kind === 'loose' && this.random() < 0.4;
+    flock.heading = camera.yaw + side * (alongside ? this.between(0, 0.3) : this.between(0.8, 1.9));
+    flock.turn = flock.kind === 'soaring' ? side * this.between(0.20, 0.30) : 0;
+    flock.mood = this.between(0, 100);
+    flock.age = isNear ? 10 : 0;
+    flock.colour = this.world.environment.coast && flock.kind !== 'formation' ? 'gull' : 'dark';
+    flock.count = Math.round(this.between(kind.fewest, kind.most));
+    for (let i = 0; i < flock.count; i++) this.placeBird(flock, flock.birds[i], i);
+  }
+
+  placeBird(flock, bird, index) {
+    const size = BIRD_KINDS[flock.kind].size;
+    if (flock.kind === 'formation') {
+      // One leader, then birds alternating down the two arms of the V
+      const row = Math.ceil(index / 2), side = index % 2 === 0 ? 1 : -1;
+      bird.along = -row * size * 2.5 + this.between(-0.5, 0.5);
+      bird.across = side * row * size * 2.2 + this.between(-0.5, 0.5);
+      bird.above = this.between(-0.5, 0.5);
+    } else if (flock.kind === 'loose') {
+      bird.along = this.between(-14, 14);
+      bird.across = this.between(-12, 12);
+      bird.above = this.between(-4.5, 4.5);
+    } else {
+      bird.along = this.between(26, 44);                 // radius of its circle
+      bird.across = (index / flock.count) * Math.PI * 2 + this.between(-0.5, 0.5);
+      bird.above = this.between(-9, 9);
+    }
+    bird.beat = this.between(0, Math.PI * 2);
+    bird.pace = this.between(0.9, 1.1);
+    bird.mood = this.between(0, Math.PI * 2);
+  }
+
+  groundBelow(flock) {
+    return Math.max(this.world.surfaceHeightAt(flock.x, flock.z), this.world.environment.waterLevel);
+  }
+
+  // --- Movement ------------------------------------------------------------------
+
+  update(dt, camera, atmosphere) {
+    for (const batch of Object.values(this.batches)) batch.count = 0;
+    if (this.isFirstLook) {
+      for (const flock of this.flocks) this.placeFlock(flock, camera, atmosphere, true);
+      this.isFirstLook = false;
+    }
+    const active = atmosphere.snowfall > 0.5 ? 2 : this.flocks.length;
+    for (let i = 0; i < active; i++) this.moveFlock(this.flocks[i], dt, camera, atmosphere);
+  }
+
+  moveFlock(flock, dt, camera, atmosphere) {
+    if (flock.wait > 0) {
+      flock.wait -= dt;
+      if (flock.wait > 0) return;
+      this.placeFlock(flock, camera, atmosphere, false);
+    }
+    flock.age += dt;
+    const sway = flock.age + flock.mood;
+    if (flock.kind === 'formation') flock.turn = 0.035 * Math.sin(sway * 0.17);
+    if (flock.kind === 'loose') flock.turn = 0.30 * Math.sin(sway * 0.45) + 0.16 * Math.sin(sway * 1.1);
+    const drift = flock.kind === 'soaring' ? 0.15 : 1;         // the circle itself moves slowly
+    if (flock.kind !== 'soaring') flock.heading += flock.turn * dt;
+    flock.x += Math.cos(flock.heading) * flock.speed * drift * dt;
+    flock.z += Math.sin(flock.heading) * flock.speed * drift * dt;
+    flock.y = damp(flock.y, this.groundBelow(flock) + flock.altitude, 0.4, dt);
+
+    const dx = flock.x - camera.x, dz = flock.z - camera.z;
+    const distance = Math.hypot(dx, dz);
+    const ahead = dx * Math.cos(camera.yaw) + dz * Math.sin(camera.yaw);
+    if (distance > BIRD_REACH || (ahead < -80 && distance > 220)) {
+      flock.wait = this.between(1.5, 9);
+      return;
+    }
+    // Tiny at first and at the limit of sight, so no flock ever pops in.
+    const presence = smoothstep(0, 2.5, flock.age) * (1 - smoothstep(BIRD_REACH * 0.85, BIRD_REACH, distance));
+    for (let i = 0; i < flock.count; i++) this.moveBird(flock, flock.birds[i], dt, camera, presence);
+  }
+
+  moveBird(flock, bird, dt, camera, presence) {
+    const kind = BIRD_KINDS[flock.kind];
+    const time = flock.age + bird.mood;
+    let x, y, z, yaw, bank, flap;
+    if (flock.kind === 'soaring') {
+      const angle = bird.across + flock.age * flock.turn;
+      x = flock.x + Math.cos(angle) * bird.along;
+      z = flock.z + Math.sin(angle) * bird.along;
+      y = flock.y + bird.above + 3 * Math.sin(time * 0.3);
+      yaw = angle + Math.sign(flock.turn) * Math.PI / 2;
+      bank = Math.sign(flock.turn) * 0.42;
+      flap = smoothstep(0.86, 0.96, Math.sin(time * 0.6));      // a few strokes now and then
+    } else {
+      const isLoose = flock.kind === 'loose';
+      const wander = isLoose ? 2.6 : 0.35;
+      const along = bird.along + wander * Math.sin(time * 0.7);
+      const across = bird.across + wander * Math.sin(time * 0.53 + 2);
+      const cos = Math.cos(flock.heading), sin = Math.sin(flock.heading);
+      x = flock.x + cos * along - sin * across;
+      z = flock.z + sin * along + cos * across;
+      y = flock.y + bird.above + wander * 0.5 * Math.sin(time * 0.9 + 1);
+      yaw = flock.heading + (isLoose ? 0.16 * Math.sin(time * 0.53 + 3.5) : 0);
+      bank = clamp(flock.turn * 1.5, -0.6, 0.6);
+      flap = isLoose
+        ? smoothstep(-0.55, -0.2, Math.sin(time * 1.9))         // quick bursts, short glides
+        : smoothstep(-0.97, -0.8, Math.sin(time * 0.5));
+    }
+    bird.beat = (bird.beat + kind.beat * bird.pace * dt) % (Math.PI * 2);
+    const size = kind.size * presence;
+    x -= camera.x; y -= camera.y; z -= camera.z;
+    if (size <= 0.01 || !sphereIsVisible(this.renderer.frustum, x, y, z, 2)) return;
+    this.batches[flock.colour].add(x, y, z, yaw, size, bird.beat, flap, bank);
+  }
+
+  draw() {
+    const gl = this.renderer.gl;
+    const uniforms = this.renderer.use('bird');
+    for (const [name, batch] of Object.entries(this.batches)) {
+      gl.uniform3fv(uniforms.uFeathers, BIRD_COLOURS[name].feathers);
+      gl.uniform3fv(uniforms.uWingTips, BIRD_COLOURS[name].tips);
+      batch.draw();
+    }
+  }
+}
+
+// SECTION END: BIRDS
 
 // ============================================================================
 // SECTION START: VEHICLE PHYSICS
@@ -5593,11 +5915,40 @@ const DAY_MOMENTS = [
     zenith: '#1b2c50', horizon: '#64708c', glow: ['#c46a44', 0.26], fog: 1.35, mist: 1.2, exposure: 1.22, stars: 0.75, headlights: 1, sunShare: 0.06 },
 ];
 
+// Two skies with a moment of their own. They replace the time of day: the sun
+// stands ahead of you and the sky has extra colours (band, away, cloud tints).
+// `sunHeight` is where the sun is seen; `elevation` is the angle of its light,
+// kept a little higher so that the land still catches some of it.
+const SUNSET_SKY = {
+  elevation: 7, sunHeight: 0, restsOnSkyline: 1, bearing: 4, sunSize: 0.040, sunDisc: 0.20,
+  sun: ['#ff9448', 2.2], skyLight: ['#a98b9c', 0.80], groundLight: ['#664c42', 0.52],
+  zenith: '#4f4a80', horizon: '#ff7d2e', glow: ['#ff9c38', 0.50],
+  band: ['#e4683f', 0.82], away: ['#7d6489', 0.70],
+  cloudLit: '#ffa068', cloudDark: '#7d4a63', lowClouds: 1,
+  fog: 0.95, mist: 0.7, exposure: 1.0, stars: 0, headlights: 0.35, sunShare: 0.46, colourStrength: 0.94,
+};
+const DAWN_SKY = {
+  elevation: 6, sunHeight: -2.2, restsOnSkyline: 0, bearing: -7, sunSize: 0.02, sunDisc: 0,
+  sun: ['#b9a7ae', 0.55], skyLight: ['#8797b4', 1.20], groundLight: ['#545a68', 0.86],
+  zenith: '#1b2c4f', horizon: '#ab968c', glow: ['#ffa373', 0.38],
+  band: ['#526a8d', 0.84], away: ['#394c6d', 0.84],
+  cloudLit: '#a58b8f', cloudDark: '#33425e', lowClouds: 1,
+  fog: 2.2, mist: 3.4, exposure: 1.06, stars: 0.22, headlights: 0.55, sunShare: 0.08, colourStrength: 0.66,
+};
+const SKYLINE_EASE = 0.28;           // share of the gap to the skyline closed per second
+
 const WEATHER = {
   clear:    { label: 'Clear',    sun: 1,    grey: 0,    cloudCover: 0.40, cloudShadow: 0.42, fog: 1,   overcast: 0,   snowfall: 0, snowCover: 0, skyLight: 1 },
   overcast: { label: 'Overcast', sun: 0.20, grey: 0.82, cloudCover: 1.0,  cloudShadow: 0.0,  fog: 1.7, overcast: 1,   snowfall: 0, snowCover: 0, skyLight: 1.28 },
   snow:     { label: 'Snow',     sun: 0.16, grey: 0.88, cloudCover: 1.0,  cloudShadow: 0.0,  fog: 2.6, overcast: 1,   snowfall: 1, snowCover: 1, skyLight: 1.20 },
+  sunset:   { label: 'Sunset',   sun: 1,    grey: 0,    cloudCover: 0.56, cloudShadow: 0.0,  fog: 1,   overcast: 0,   snowfall: 0, snowCover: 0, skyLight: 1, sky: SUNSET_SKY },
+  dawn:     { label: 'Dawn',     sun: 1,    grey: 0,    cloudCover: 0.44, cloudShadow: 0.0,  fog: 1,   overcast: 0,   snowfall: 0, snowCover: 0, skyLight: 1, sky: DAWN_SKY },
 };
+
+// True while the weather brings its own sun and the time of day has no say.
+function weatherSetsTime(weatherName) {
+  return Boolean(WEATHER[weatherName].sky);
+}
 
 // Ground order: lush, dry, forest floor, rock, dirt, sand, distant canopy.
 // Leaf order: spruce, fir, oak, beech, poplar, thorn, bush (two tones each).
@@ -5647,18 +5998,83 @@ function scaledColour([hex, brightness]) {
   return hexToLinear(hex).map((channel) => channel * brightness);
 }
 
+function directionFromAngles(elevationDegrees, bearingDegrees) {
+  const elevation = elevationDegrees * (Math.PI / 180), bearing = bearingDegrees * (Math.PI / 180);
+  return [Math.cos(elevation) * Math.cos(bearing), Math.sin(elevation), Math.cos(elevation) * Math.sin(bearing)];
+}
+
+// Height angle of the skyline seen from the camera in one direction. Woods add
+// some height, because their treetops are what hides the sun.
+function findSkyline(camera, world, bearing) {
+  let highest = 0.005;
+  for (let distance = 140; distance < 3600; distance *= 1.14) {
+    const x = camera.x + Math.cos(bearing) * distance, z = camera.z + Math.sin(bearing) * distance;
+    const ground = world.surfaceHeightAt(x, z);
+    const trees = distance < 1400 ? 11 * smoothstep(0.1, 0.5, world.forestDensityAt(x, z, ground)) : 0;
+    highest = Math.max(highest, (ground + trees - camera.y) / distance);
+  }
+  return Math.min(Math.atan(highest), 0.12);
+}
+
+function keepUnitLength(direction) {
+  const length = Math.hypot(...direction) || 1;
+  for (let i = 0; i < 3; i++) direction[i] /= length;
+}
+
+// Turns a moment's hex colours into numbers. Ordinary moments have no extra sky
+// colours; they get matching ones with zero strength, so that gliding into a
+// sunset never passes through black.
+function readMoment(moment) {
+  const zenith = hexToLinear(moment.zenith), horizon = hexToLinear(moment.horizon);
+  const skyLight = scaledColour(moment.skyLight);
+  const between = zenith.map((channel, k) => (channel + horizon[k]) / 2);
+  const isSpecial = moment.band !== undefined;
+  return {
+    elevation: moment.elevation,
+    bearing: moment.bearing,
+    sunHeight: isSpecial ? moment.sunHeight : Math.max(moment.elevation, 4),
+    restsOnSkyline: isSpecial ? moment.restsOnSkyline : 0,
+    sunSize: isSpecial ? moment.sunSize : 0.0125,
+    sunDisc: isSpecial ? moment.sunDisc : moment.elevation > -1 ? 1 : 0,
+    sun: scaledColour(moment.sun),
+    skyLight,
+    groundLight: scaledColour(moment.groundLight),
+    zenith,
+    horizon,
+    glow: scaledColour(moment.glow),
+    band: isSpecial ? hexToLinear(moment.band[0]) : between,
+    bandShare: isSpecial ? moment.band[1] : 0,
+    away: isSpecial ? hexToLinear(moment.away[0]) : horizon.slice(),
+    awayShare: isSpecial ? moment.away[1] : 0,
+    cloudLit: isSpecial ? hexToLinear(moment.cloudLit) : skyLight.slice(),
+    cloudDark: isSpecial ? hexToLinear(moment.cloudDark) : skyLight.slice(),
+    cloudTint: isSpecial ? 1 : 0,
+    lowClouds: isSpecial ? moment.lowClouds : 0,
+    fog: moment.fog,
+    mist: moment.mist,
+    exposure: moment.exposure,
+    stars: moment.stars,
+    headlights: moment.headlights,
+    sunShare: moment.sunShare,
+    colourStrength: isSpecial ? moment.colourStrength : 0.90,
+  };
+}
+
 class Atmosphere {
   constructor() {
     this.current = null;
     this.headlightPosition = [0, 0, 0];
     this.headlightDirection = [1, 0, 0];
+    this.visibleSun = [1, 0, 0];
+    this.skylineAngle = 0;
+    this.skylineTimer = 0;
     this.settled = true;
   }
 
   // The complete target state for a set of choices. Plain numbers and arrays.
   describe(choices) {
-    const day = this.dayAt(choices.timeOfDay);
     const weather = WEATHER[choices.weather];
+    const day = weather.sky ? readMoment(weather.sky) : this.dayAt(choices.timeOfDay);
     const season = SEASONS[choices.season];
     const luminance = (c) => c[0] * 0.25 + c[1] * 0.6 + c[2] * 0.15;
     const towardsGrey = (colour, share, scale) => {
@@ -5667,21 +6083,30 @@ class Atmosphere {
       return colour.map((channel, k) => lerp(channel, grey * tint[k], share));
     };
     const overcastSky = luminance(day.horizon) * 0.80;
-    const elevation = Math.max(day.elevation, 4) * (Math.PI / 180);
-    const bearing = day.bearing * (Math.PI / 180);
     const ground = season.ground.map(hexToLinear);
     for (const [index, hex, share] of GROUND_ACCENTS[ENVIRONMENTS[choices.environment].palette]) {
       ground[index] = ground[index].map((channel, k) => lerp(channel, hexToLinear(hex)[k], share));
     }
     return {
-      lightDirection: [Math.cos(elevation) * Math.cos(bearing), Math.sin(elevation), Math.cos(elevation) * Math.sin(bearing)],
-      sunDisc: (day.elevation > -1 ? 1 : 0) * (1 - weather.overcast),
+      lightDirection: directionFromAngles(Math.max(day.elevation, 4), day.bearing),
+      sunPlace: directionFromAngles(day.sunHeight, day.bearing),
+      sunSize: day.sunSize,
+      restsOnSkyline: day.restsOnSkyline,
+      sunDisc: day.sunDisc * (1 - weather.overcast),
       sunColour: towardsGrey(day.sun, weather.grey * 0.6, 1).map((channel) => channel * weather.sun * LIGHT_LEVEL),
       skyLight: towardsGrey(day.skyLight, weather.grey * 0.75, 1).map((channel) => channel * weather.skyLight * LIGHT_LEVEL),
       groundLight: day.groundLight.map((channel) => channel * LIGHT_LEVEL),
       zenith: day.zenith.map((channel, k) => lerp(channel, overcastSky * [0.80, 0.86, 0.94][k], weather.grey)),
       horizon: day.horizon.map((channel, k) => lerp(channel, overcastSky * [0.96, 1.0, 1.05][k], weather.grey)),
       sunGlow: day.glow.map((channel) => channel * (1 - 0.88 * weather.grey)),
+      skyBand: day.band,
+      skyBandShare: day.bandShare,
+      awaySky: day.away,
+      awaySkyShare: day.awayShare,
+      cloudLit: day.cloudLit,
+      cloudDark: day.cloudDark,
+      cloudTint: day.cloudTint,
+      lowClouds: day.lowClouds,
       cloudCover: weather.cloudCover,
       cloudShadow: weather.cloudShadow * smoothstep(0, 12, day.elevation),
       overcast: weather.overcast,
@@ -5695,6 +6120,7 @@ class Atmosphere {
       headlights: Math.max(day.headlights, weather.grey > 0 ? 0.25 : 0),
       sunShare: day.sunShare * (1 - 0.86 * weather.grey),
       shadowTint: [0.36, 0.41, 0.50],
+      colourStrength: day.colourStrength,
       windSway: weather.snowfall ? 0.8 : 1,
       leafLoss: season.leafLoss,
       flowerShare: season.flowerShare,
@@ -5707,22 +6133,15 @@ class Atmosphere {
     };
   }
 
+  // The day between the two listed moments on either side of this hour.
   dayAt(hour) {
     let i = 0;
     while (i < DAY_MOMENTS.length - 2 && hour > DAY_MOMENTS[i + 1].hour) i++;
-    const a = DAY_MOMENTS[i], b = DAY_MOMENTS[i + 1];
-    const t = clamp((hour - a.hour) / (b.hour - a.hour), 0, 1);
-    const mix = (from, to) => from.map((value, k) => lerp(value, to[k], t));
-    const day = {
-      sun: mix(scaledColour(a.sun), scaledColour(b.sun)),
-      skyLight: mix(scaledColour(a.skyLight), scaledColour(b.skyLight)),
-      groundLight: mix(scaledColour(a.groundLight), scaledColour(b.groundLight)),
-      zenith: mix(hexToLinear(a.zenith), hexToLinear(b.zenith)),
-      horizon: mix(hexToLinear(a.horizon), hexToLinear(b.horizon)),
-      glow: mix(scaledColour(a.glow), scaledColour(b.glow)),
-    };
-    for (const key of ['elevation', 'bearing', 'fog', 'mist', 'exposure', 'stars', 'headlights', 'sunShare']) {
-      day[key] = lerp(a[key], b[key], t);
+    const a = readMoment(DAY_MOMENTS[i]), b = readMoment(DAY_MOMENTS[i + 1]);
+    const t = clamp((hour - DAY_MOMENTS[i].hour) / (DAY_MOMENTS[i + 1].hour - DAY_MOMENTS[i].hour), 0, 1);
+    const day = {};
+    for (const key of Object.keys(a)) {
+      day[key] = typeof a[key] === 'number' ? lerp(a[key], b[key], t) : a[key].map((value, k) => lerp(value, b[key][k], t));
     }
     return day;
   }
@@ -5754,11 +6173,31 @@ class Atmosphere {
         }
       }
     }
+    keepUnitLength(this.current.lightDirection);
+    keepUnitLength(this.current.sunPlace);
     if (largestGap < 0.002) {
       this.current = this.describe(choices);
       this.settled = true;
     }
     return !this.settled;
+  }
+
+  // In the Sunset sky the sun always touches the hills in front of you. It looks
+  // for the skyline a few times per second and drifts there too slowly to notice.
+  restSunOnSkyline(camera, world, dt) {
+    const { sunPlace, restsOnSkyline } = this.current;
+    if (restsOnSkyline < 0.001) {
+      this.skylineKnown = false;
+      return;
+    }
+    this.skylineTimer -= dt;
+    if (!this.skylineKnown || this.skylineTimer <= 0) {
+      this.skylineGoal = findSkyline(camera, world, Math.atan2(sunPlace[2], sunPlace[0]));
+      this.skylineTimer = 0.25;
+      if (!this.skylineKnown) this.skylineAngle = this.skylineGoal;
+      this.skylineKnown = true;
+    }
+    this.skylineAngle = damp(this.skylineAngle, this.skylineGoal, SKYLINE_EASE, dt);
   }
 
   // Values for the renderer, including where the car's lamps are right now.
@@ -5771,6 +6210,14 @@ class Atmosphere {
     this.headlightDirection[0] = cos * Math.cos(dip);
     this.headlightDirection[1] = Math.sin(dip);
     this.headlightDirection[2] = sin * Math.cos(dip);
+    // A third of the sun stays behind the skyline.
+    const { sunPlace, sunSize, restsOnSkyline } = this.current;
+    const height = Math.asin(clamp(sunPlace[1], -1, 1)) + (this.skylineAngle + sunSize * 0.35) * restsOnSkyline;
+    const bearing = Math.atan2(sunPlace[2], sunPlace[0]);
+    this.visibleSun[0] = Math.cos(height) * Math.cos(bearing);
+    this.visibleSun[1] = Math.sin(height);
+    this.visibleSun[2] = Math.cos(height) * Math.sin(bearing);
+    this.current.visibleSun = this.visibleSun;
     this.current.headlightPosition = this.headlightPosition;
     this.current.headlightDirection = this.headlightDirection;
     return this.current;
@@ -6023,6 +6470,7 @@ const SETTINGS_SCHEMA = [
   { key: 'timeOfDay', section: 'Atmosphere', label: 'Time of day', type: 'range', min: FIRST_HOUR, max: LAST_HOUR, step: 0.1, default: 16.4, scope: 'live', format: formatHour },
   { key: 'timeFlows', section: 'Atmosphere', label: 'Let time pass while driving', type: 'toggle', default: false, scope: 'live' },
   { key: 'weather', section: 'Atmosphere', label: 'Weather', type: 'choice', options: WEATHER, default: 'clear', scope: 'live' },
+  { key: 'birds', section: 'Atmosphere', label: 'Birds', type: 'toggle', default: true, scope: 'live' },
   { key: 'season', section: 'Atmosphere', label: 'Season', type: 'choice', options: SEASONS, default: 'summer', scope: 'live' },
 
   { key: 'bodyColour', section: 'Vehicle', label: 'Body colour', type: 'colour', options: BODY_COLOURS, default: 'lagoon', scope: 'live' },
@@ -6046,7 +6494,10 @@ const SETTINGS_SCHEMA = [
   { key: 'ambientVolume', section: 'Sound', label: 'Wind and air', type: 'range', min: 0, max: 100, step: 5, default: 70, scope: 'live', format: (v) => `${v} %` },
 ];
 
-function formatHour(hour) {
+// Shown beside the time slider. Sunset and Dawn bring their own time.
+function formatHour(hour, settings) {
+  const weather = settings.get('weather');
+  if (weatherSetsTime(weather)) return `Set by ${WEATHER[weather].label}`;
   const minutes = Math.round((hour % 1) * 60);
   const whole = Math.floor(hour) + (minutes === 60 ? 1 : 0);
   return `${nameOfHour(hour)}, ${String(whole).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
@@ -6385,7 +6836,7 @@ class UIManager {
     return () => {
       const current = this.settings.get(item.key);
       input.value = current;
-      value.textContent = item.format(current);
+      value.textContent = item.format(current, this.settings);
       input.style.setProperty('--fill', `${((current - item.min) / (item.max - item.min)) * 100}%`);
     };
   }
@@ -6425,6 +6876,7 @@ class UIManager {
   refreshControl(key) {
     if (this.controls[key]) this.controls[key]();
     if (key === 'environment') this.controls['start:environment']();
+    if (key === 'weather') this.controls.timeOfDay();
     if (key === 'seed') {
       this.element('start-seed').value = this.settings.get('seed');
       this.element('hud-seed').textContent = this.settings.get('seed');
@@ -6759,6 +7211,7 @@ class FarRoadApp {
     this.streamer = new WorldStreamer(this.renderer);
     this.vegetation = new VegetationRenderer(this.renderer);
     this.roadside = new RoadsideRenderer(this.renderer);
+    this.birds = new BirdRenderer(this.renderer);
     this.vehicleRenderer = new VehicleRenderer(this.renderer);
     this.vehicle = new VehiclePhysics(this.world);
     this.cameraController = new CameraController();
@@ -6872,6 +7325,7 @@ class FarRoadApp {
       this.streamer.setWorld(this.world);
       this.vegetation.setWorld(this.world);
       this.roadside.setWorld(this.world);
+      this.birds.setWorld(this.world);
       const distance = this.vehicle.distanceDriven;
       this.vehicle.setWorld(this.world);
       this.vehicle.placeOnRoad(keepPosition);
@@ -6909,6 +7363,9 @@ class FarRoadApp {
 
   onSettingChanged(key, scope) {
     if (scope === 'live') {
+      // Asking for a certain time, or for time to pass, ends Sunset and Dawn.
+      const asksForTime = key === 'timeOfDay' || (key === 'timeFlows' && this.settings.get('timeFlows'));
+      if (asksForTime && weatherSetsTime(this.settings.get('weather'))) this.settings.set('weather', 'clear');
       this.applyLiveSettings();
       this.wake();
       return;
@@ -7090,7 +7547,7 @@ class FarRoadApp {
   // Every GPU object is gone; build them all again and reload the same place.
   recoverContext() {
     this.contextLost = false;
-    for (const part of [this.renderer, this.streamer, this.vegetation, this.roadside, this.vehicleRenderer]) part.createResources();
+    for (const part of [this.renderer, this.streamer, this.vegetation, this.roadside, this.birds, this.vehicleRenderer]) part.createResources();
     const previous = this.stateBeforeLoss === 'photo' ? 'drive' : this.stateBeforeLoss;
     this.cameraController.leavePhoto();
     this.ui.hideError();
@@ -7153,7 +7610,8 @@ class FarRoadApp {
       this.accumulator -= PHYSICS_STEP;
     }
     this.vehicle.interpolate(this.accumulator / PHYSICS_STEP);
-    if (this.state === 'drive' && this.settings.get('timeFlows')) this.letTimePass(dt);
+    const timeMoves = this.settings.get('timeFlows') && !weatherSetsTime(this.settings.get('weather'));
+    if (this.state === 'drive' && timeMoves) this.letTimePass(dt);
   }
 
   // Touching the wheel, brake or handbrake ends autodrive. Holding the
@@ -7193,6 +7651,7 @@ class FarRoadApp {
     const isMoving = this.state === 'drive' || this.state === 'start';
     this.atmosphere.update(this.atmosphereChoices(), dt);
     const camera = this.cameraController.update(isMoving ? dt : 0, pose, vehicle, world);
+    this.atmosphere.restSunOnSkyline(camera, world, isMoving ? dt : 0);
     const atmosphere = this.atmosphere.frameValues(pose, camera);
 
     vegetation.bakeAtlas(Math.round(atmosphere.leafLoss * 8) / 8);
@@ -7214,6 +7673,10 @@ class FarRoadApp {
     vegetation.drawGrass(atmosphere);
     vegetation.drawCloseTrees(atmosphere);
     vegetation.drawDistantTrees(atmosphere);
+    if (this.settings.get('birds')) {
+      this.birds.update(isMoving ? dt : 0, camera, atmosphere);
+      this.birds.draw();
+    }
     renderer.drawSky();
     renderer.drawWater(atmosphere.water);
     renderer.drawSnowfall(atmosphere.snowfall);
